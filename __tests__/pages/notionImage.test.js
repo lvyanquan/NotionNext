@@ -207,3 +207,100 @@ describe('失败回退', () => {
     expect(res.location).toBe(signedUrl)
   })
 })
+
+describe('HEIC 与 Notion 图片代理兜底', () => {
+  const heicUrl = signedUrl.replace('photo.png', 'photo.heic')
+
+  // 按调用顺序返回预设响应，队列耗尽后重复最后一个
+  const queueUpstream = (...entries) => {
+    const queue = [...entries]
+    global.fetch = jest.fn(() => {
+      const entry = queue.length > 1 ? queue.shift() : queue[0]
+      const status = entry.status || 200
+      return Promise.resolve({
+        ok: status >= 200 && status < 300,
+        status,
+        headers: new Headers({ 'content-type': entry.contentType }),
+        arrayBuffer: () => Promise.resolve(toArrayBuffer(entry.buffer))
+      })
+    })
+  }
+
+  it('HEIC 直链不再下载原图，改走 Notion 代理转码后压缩为 WebP', async () => {
+    queueUpstream({ buffer: await createPng(2000), contentType: 'image/jpeg' })
+    const res = createRes()
+
+    await handler({ method: 'GET', query: { url: heicUrl, w: '1600' } }, res)
+
+    expect(res.code).toBe(200)
+    expect(res.headers['content-type']).toBe('image/webp')
+    expect(res.headers['cache-control']).toContain('immutable')
+    // 只发了一次请求：HEIC 跳过签名直链，省掉几 MB 原图下载
+    expect(global.fetch).toHaveBeenCalledTimes(1)
+
+    const requested = new URL(global.fetch.mock.calls[0][0])
+    expect(requested.origin).toBe('https://www.notion.so')
+    expect(requested.pathname).toBe(
+      '/image/attachment%3Aattachment-id%3Aphoto.heic'
+    )
+    expect(requested.searchParams.get('table')).toBe('block')
+    expect(requested.searchParams.get('id')).toBe('block-1')
+    expect(requested.searchParams.get('width')).toBe('1600')
+  })
+
+  it('响应头声明 HEIC 时同样转走代理，不把浏览器渲染不了的格式发出去', async () => {
+    queueUpstream(
+      { buffer: Buffer.from('heic-bytes'), contentType: 'image/heic' },
+      { buffer: await createPng(1200), contentType: 'image/jpeg' }
+    )
+    const res = createRes()
+
+    await handler({ method: 'GET', query: { url: signedUrl } }, res)
+
+    expect(res.code).toBe(200)
+    expect(res.headers['content-type']).toBe('image/webp')
+    expect(global.fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('签名过期时靠代理把图片救回来', async () => {
+    queueUpstream(
+      { buffer: Buffer.from('denied'), contentType: 'text/plain', status: 403 },
+      { buffer: await createPng(1200), contentType: 'image/jpeg' }
+    )
+    const res = createRes()
+
+    await handler({ method: 'GET', query: { url: signedUrl } }, res)
+
+    expect(res.code).toBe(200)
+    expect(res.headers['content-type']).toBe('image/webp')
+  })
+
+  it('代理也失败时仍 302 回退到签名直链', async () => {
+    queueUpstream({
+      buffer: Buffer.from('denied'),
+      contentType: 'text/plain',
+      status: 403
+    })
+    const res = createRes()
+
+    await handler({ method: 'GET', query: { url: heicUrl } }, res)
+
+    expect(res.code).toBe(302)
+    expect(res.location).toBe(heicUrl)
+    expect(res.headers['cache-control']).toBe('no-store')
+  })
+
+  it('文件名里的路径穿越字符不会把请求带离 Notion 图片代理', async () => {
+    // 用 .heic 结尾，确保命中的是代理请求本身而不是签名直链
+    const tricky = signedUrl.replace('photo.png', '..%2F..%2Fevil.heic')
+    queueUpstream({ buffer: await createPng(800), contentType: 'image/jpeg' })
+    const res = createRes()
+
+    await handler({ method: 'GET', query: { url: tricky } }, res)
+
+    const requested = new URL(global.fetch.mock.calls[0][0])
+    expect(requested.origin).toBe('https://www.notion.so')
+    expect(requested.pathname.startsWith('/image/attachment%3A')).toBe(true)
+    expect(requested.pathname).toContain('%2F')
+  })
+})
