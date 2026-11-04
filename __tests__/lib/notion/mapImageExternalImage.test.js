@@ -195,6 +195,55 @@ describe('mapImgUrl 外链图片', () => {
       expect(params.get('q')).toBe(String(siteConfig('IMAGE_COMPRESS_QUALITY')))
       expect(params.get('url')).toBe(signedUrlOf('file.notion.com'))
     })
+
+    it('正文默认 needCompress=true 时仍以配置宽度取图，不被块宽度降级', () => {
+      const block = {
+        ...imageBlock('signed-image'),
+        format: { block_width: 300 }
+      }
+      // react-notion-x 的 mapImageUrl 只传 (url, block)，走默认 needCompress=true
+      const ret = mapImgUrl(signedUrlOf('file.notion.com'), block)
+      const params = paramsOf(ret)
+
+      expect(params.get('w')).toBe(String(siteConfig('IMAGE_COMPRESS_WIDTH')))
+      expect(params.get('q')).toBe(String(siteConfig('IMAGE_COMPRESS_QUALITY')))
+    })
+
+    it('needCompress=true 且块宽度大于配置宽度时跟随块宽度', () => {
+      const block = {
+        ...imageBlock('signed-image'),
+        format: { block_width: 2400 }
+      }
+      const ret = mapImgUrl(signedUrlOf('file.notion.com'), block)
+
+      expect(paramsOf(ret).get('w')).toBe('2400')
+    })
+
+    it('放大时传入浏览器解析后的绝对地址，同样改写宽度且不退化成相对地址', () => {
+      const ret = mapImgUrl(
+        signedUrlOf('file.notion.com'),
+        imageBlock('signed-image'),
+        'block',
+        false
+      )
+      // NotionPage 放大时读取 image.currentSrc，拿到的是站点绝对地址
+      const zoomed = compressImage(`https://kunni.top${ret}`, 1920)
+      const params = paramsOf(zoomed)
+
+      expect(zoomed.startsWith('https://kunni.top/api/notion-image?')).toBe(
+        true
+      )
+      expect(params.get('w')).toBe('1920')
+      expect(params.get('q')).toBe(String(siteConfig('IMAGE_COMPRESS_QUALITY')))
+      expect(params.get('url')).toBe(signedUrlOf('file.notion.com'))
+    })
+
+    it('路径只是相似而非压缩接口时，按普通外链原样返回', () => {
+      const lookalike =
+        'https://kunni.top/not-api/notion-image?url=https%3A%2F%2Fexample.com%2Fa.jpg&w=1600'
+
+      expect(compressImage(lookalike, 1920)).toBe(lookalike)
+    })
   })
 
   it('attachment: 标识保持原有转换行为', () => {
