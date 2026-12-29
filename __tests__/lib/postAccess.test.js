@@ -283,6 +283,17 @@ it.each(['fetch-error', 'empty-response', 'invalid-database'])(
   }
 )
 
+it('returns serializable navigation when building the unavailable catalog page', async () => {
+  getOrSetDataWithCache.mockImplementation((_key, loader) => loader())
+  fetchNotionPageBlocks.mockRejectedValue(new Error('timeout'))
+  const props = await resolvePostProps({ prefix: 'oops', revalidateReason: 'build' })
+  expect(props.post.slug).toBe('oops')
+  expect(fetchNotionPageBlocks.mock.calls.some(([id]) => id === 1)).toBe(false)
+  expect(props.prev).toBeNull()
+  expect(props.next).toBeNull()
+  expect(props.recommendPosts).toEqual([])
+})
+
 it('keeps cached catalog failures distinguishable without exposing the internal flag', async () => {
   const cached = { __notionDataUnavailable: true, allPages: [], latestPosts: [] }
   getOrSetDataWithCache.mockResolvedValue(cached)
